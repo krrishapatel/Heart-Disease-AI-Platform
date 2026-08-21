@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+venv/
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Written by a training run, not source.
+models/
+*.pkl
+*.log

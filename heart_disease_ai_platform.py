@@ -10,43 +10,65 @@ import numpy as np
 import pickle
 import json
 import logging
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
-import warnings
-warnings.filterwarnings('ignore')
+# scikit-learn is required, not optional. The old version wrapped these in a
+# try/except that printed a warning and carried on, so a missing sklearn turned
+# into a NameError several hundred lines later instead of an ImportError here.
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, VotingClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.neural_network import MLPClassifier
+from sklearn.model_selection import train_test_split
+# precision_score, recall_score and f1_score are used in train_models and were
+# missing from this list, so every model raised NameError inside a try/except
+# that logged it and moved on. Nothing ever trained.
+from sklearn.metrics import roc_auc_score, precision_score, recall_score, f1_score
+from sklearn.preprocessing import StandardScaler
 
-# ML Libraries
+# These three are genuinely optional. Explanations are skipped without shap and
+# lime, and xgboost is one of six models rather than a requirement.
+# Not ImportError. On macOS without libomp, xgboost installs fine and then
+# raises XGBoostError on import, which an ImportError-only guard lets through
+# and takes the whole module down.
+_XGB_IMPORT_ERROR = None
 try:
-    from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, VotingClassifier
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.svm import SVC
-    from sklearn.neural_network import MLPClassifier
-    from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV
-    from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score, roc_curve
-    from sklearn.preprocessing import StandardScaler, LabelEncoder
-    from sklearn.impute import SimpleImputer
     import xgboost as xgb
-    import shap
-    from lime import lime_tabular
-    import matplotlib.pyplot as plt
-    import seaborn as sns
-    import plotly.express as px
-    import plotly.graph_objects as go
-except ImportError as e:
-    print(f"Warning: Some ML libraries not available: {e}")
-    print("Install with: pip install scikit-learn xgboost shap lime matplotlib seaborn plotly")
+except Exception as exc:
+    xgb = None
+    _XGB_IMPORT_ERROR = exc
 
-# Configure logging
+try:
+    import shap
+except ImportError:
+    shap = None
+
+try:
+    from lime import lime_tabular
+except ImportError:
+    lime_tabular = None
+
+# Log to stderr only. The old configuration opened cardio_risk_platform.log in
+# the working directory at import time, so importing the module wrote a file.
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('cardio_risk_platform.log'),
-        logging.StreamHandler()
-    ]
 )
 logger = logging.getLogger(__name__)
+
+# Every record in the UCI files is 76 whitespace-separated fields, the last of
+# which is the literal token "name". The fields wrap across roughly ten lines,
+# which is why read_csv cannot parse these files at all.
+RECORD_TERMINATOR = "name"
+FIELDS_BEFORE_TERMINATOR = 75
+
+# Missing-value markers. -9 is documented. A resting blood pressure or a
+# cholesterol of 0 is not a measurement either: Switzerland recorded chol as 0
+# for every patient. ca is documented as 0-3, so 9 is a marker too.
+MISSING_MARKER = -9
+IMPOSSIBLE_ZERO_COLUMNS = ("trestbps", "chol")
 
 class HeartDiseaseDataProcessor:
     """
@@ -56,17 +78,20 @@ class HeartDiseaseDataProcessor:
     
     def __init__(self, data_dir: str = "."):
         self.data_dir = Path(data_dir)
-        self.scaler = StandardScaler()
-        self.imputer = SimpleImputer(strategy='median')
-        self.label_encoders = {}
         self.feature_names = []
         self.processed_data = None
+        self.missing_before_imputation = {}
         
         # Define the 14 key features used in heart disease prediction
         self.key_features = [
             'age', 'sex', 'cp', 'trestbps', 'chol', 'fbs', 'restecg',
             'thalach', 'exang', 'oldpeak', 'slope', 'ca', 'thal', 'num'
         ]
+
+        # Their positions in a 75-field record, which are the attribute numbers
+        # in heart-disease.names minus one: 3, 4, 9, 10, 12, 16, 19, 32, 38, 40,
+        # 41, 44, 51, 58.
+        self.feature_indices = [2, 3, 8, 9, 11, 15, 18, 31, 37, 39, 40, 43, 50, 57]
         
         # Feature descriptions for explainability
         self.feature_descriptions = {
@@ -86,92 +111,160 @@ class HeartDiseaseDataProcessor:
             'num': 'Diagnosis of heart disease (0=no, 1-4=yes)'
         }
     
+    @staticmethod
+    def read_records(file_path: Path) -> Tuple[List[List[str]], int]:
+        """
+        Split one UCI data file into per-patient records.
+
+        These files are not row-per-patient CSV. Each patient is 76
+        whitespace-separated fields wrapped over about ten lines and terminated
+        by the token "name", and the line lengths vary between 5 and 8 fields.
+        read_csv therefore fails on all four files: three raise ParserError
+        ("Expected 7 fields in line 2, saw 8") and cleveland.data raises
+        UnicodeDecodeError on two corrupt bytes before it gets that far.
+
+        Returns the well-formed records and a count of the malformed ones.
+        cleveland.data has 11 malformed records around its corruption, leaving
+        282 of 293. The other three files are clean.
+        """
+        # latin-1 rather than utf-8: cleveland.data carries a stray 0x8e byte
+        # and two NULs. Decoding strictly is what raised UnicodeDecodeError.
+        text = file_path.read_bytes().decode("latin-1")
+
+        records, current = [], []
+        for token in text.split():
+            if token == RECORD_TERMINATOR:
+                records.append(current)
+                current = []
+            else:
+                current.append(token)
+
+        good = [r for r in records if len(r) == FIELDS_BEFORE_TERMINATOR]
+        return good, len(records) - len(good)
+
     def load_multi_institutional_data(self) -> pd.DataFrame:
         """
         Load and combine data from all four international institutions
         """
         logger.info("Loading multi-institutional cardiac data...")
-        
-        datasets = {}
-        
-        # Load each dataset
+
         data_files = {
             'cleveland': 'cleveland.data',
-            'hungarian': 'hungarian.data', 
+            'hungarian': 'hungarian.data',
             'switzerland': 'switzerland.data',
             'long_beach_va': 'long-beach-va.data'
         }
-        
+
+        frames = []
         for name, filename in data_files.items():
             file_path = self.data_dir / filename
-            if file_path.exists():
-                try:
-                    # Load raw data (76 columns)
-                    data = pd.read_csv(file_path, header=None, sep='\s+')
-                    datasets[name] = data
-                    logger.info(f"Loaded {name} dataset: {len(data)} patients")
-                except Exception as e:
-                    logger.error(f"Error loading {name} dataset: {e}")
-        
-        # Combine all datasets
-        if datasets:
-            combined_data = pd.concat(datasets.values(), ignore_index=True)
-            logger.info(f"Combined dataset: {len(combined_data)} total patients")
-            return combined_data
-        else:
+            if not file_path.exists():
+                logger.warning(f"{filename} not found, skipping {name}")
+                continue
+
+            records, skipped = self.read_records(file_path)
+            if not records:
+                logger.error(f"No well-formed records in {filename}")
+                continue
+
+            frame = self.records_to_frame(records)
+            frame['source'] = name
+            frames.append(frame)
+
+            if skipped:
+                logger.warning(
+                    f"Loaded {name}: {len(records)} patients, "
+                    f"skipped {skipped} malformed records"
+                )
+            else:
+                logger.info(f"Loaded {name}: {len(records)} patients")
+
+        if not frames:
             logger.error("No datasets found!")
             return pd.DataFrame()
+
+        combined_data = pd.concat(frames, ignore_index=True)
+        logger.info(f"Combined dataset: {len(combined_data)} total patients")
+        return combined_data
+
+    def records_to_frame(self, records: List[List[str]]) -> pd.DataFrame:
+        """
+        Pull the 14 key features out of each 75-field record.
+
+        The indices are the documented attribute numbers from
+        heart-disease.names minus one. They were already correct; what was
+        missing was a frame with 75 columns to apply them to. read_csv produced
+        8 columns, so indexing column 57 raised IndexError.
+        """
+        rows = [[record[i] for i in self.feature_indices] for record in records]
+        frame = pd.DataFrame(rows, columns=self.key_features)
+        return frame.apply(pd.to_numeric, errors='coerce')
     
     def extract_key_features(self, data: pd.DataFrame) -> pd.DataFrame:
         """
-        Extract the 14 key features used in heart disease prediction
-        Based on the heart-disease.names documentation
+        Keep the 14 key features and drop the institution label.
+
+        load_multi_institutional_data already selects the columns, because the
+        selection has to happen per record while the fields are still a flat
+        list. This is the seam where the old code did the positional indexing.
         """
         logger.info("Extracting key features...")
-        
-        # Column indices for the 14 key features (0-indexed)
-        feature_indices = [2, 3, 8, 9, 11, 15, 18, 31, 37, 39, 40, 43, 50, 57]
-        
-        # Extract features and assign names
-        extracted_data = data.iloc[:, feature_indices].copy()
-        extracted_data.columns = self.key_features
-        
-        logger.info(f"Extracted {len(extracted_data.columns)} features from {len(extracted_data)} patients")
+
+        missing = [c for c in self.key_features if c not in data.columns]
+        if missing:
+            raise ValueError(f"expected columns are absent: {missing}")
+
+        extracted_data = data[self.key_features].copy()
+        logger.info(
+            f"Extracted {len(extracted_data.columns)} features "
+            f"from {len(extracted_data)} patients"
+        )
         return extracted_data
     
     def preprocess_data(self, data: pd.DataFrame) -> Tuple[pd.DataFrame, pd.Series]:
         """
-        Comprehensive data preprocessing pipeline
+        Clean, impute and binarize. Returns unscaled features.
+
+        Scaling deliberately does not happen here. The old version called
+        scaler.fit_transform on the whole dataset before train_models split it,
+        so the test fold's mean and variance leaked into the training features.
+        The scaler is now fitted inside train_models on the training fold only.
         """
         logger.info("Starting data preprocessing...")
-        
-        # Handle missing values
+
         data_clean = data.copy()
-        
-        # Replace -9 with NaN (missing value indicator in this dataset)
-        data_clean = data_clean.replace(-9, np.nan)
-        
-        # Impute missing values
+
+        # -9 is the documented missing marker.
+        data_clean = data_clean.replace(MISSING_MARKER, np.nan)
+
+        # A resting blood pressure or cholesterol of 0 is a missing marker too,
+        # not a reading. Switzerland recorded chol as 0 for all 123 patients, so
+        # treating those as real would drag the column mean toward zero.
+        for col in IMPOSSIBLE_ZERO_COLUMNS:
+            data_clean.loc[data_clean[col] == 0, col] = np.nan
+
+        # ca is documented as 0-3, so anything above that is not a vessel count.
+        data_clean.loc[data_clean['ca'] > 3, 'ca'] = np.nan
+
+        self.missing_before_imputation = {
+            col: int(data_clean[col].isnull().sum()) for col in data_clean.columns
+        }
+
         for col in data_clean.columns:
             if data_clean[col].isnull().sum() > 0:
-                if col == 'num':  # Target variable
+                if col == 'num':
                     data_clean[col] = data_clean[col].fillna(0)
                 else:
                     data_clean[col] = data_clean[col].fillna(data_clean[col].median())
-        
+
         # Convert target to binary (0 = no heart disease, 1+ = heart disease)
         data_clean['num'] = (data_clean['num'] > 0).astype(int)
-        
-        # Separate features and target
+
         X = data_clean.drop('num', axis=1)
         y = data_clean['num']
-        
-        # Scale numerical features
-        X_scaled = self.scaler.fit_transform(X)
-        X_scaled = pd.DataFrame(X_scaled, columns=X.columns)
-        
-        logger.info(f"Preprocessing complete: {X_scaled.shape[0]} samples, {X_scaled.shape[1]} features")
-        return X_scaled, y
+
+        logger.info(f"Preprocessing complete: {X.shape[0]} samples, {X.shape[1]} features")
+        return X, y
     
     def get_data_summary(self) -> Dict[str, Any]:
         """Get comprehensive data summary"""
@@ -217,12 +310,19 @@ class HeartDiseasePredictor:
         self.models = {}
         self.ensemble_model = None
         self.feature_names = []
-        self.scaler = StandardScaler()
         self.shap_explainer = None
         self.lime_explainer = None
-        
+
+        # Fitted on the training fold in train_models and reused at predict
+        # time. predict_risk used to feed raw patient values straight into a
+        # model trained on standardized features, so an age of 65 arrived where
+        # the model was trained on values around zero.
+        self.scaler = None
+        self.feature_medians = {}
+
         # Model performance tracking
         self.performance_metrics = {}
+        self.ensemble_metrics = {}
         self.feature_importance = {}
         
         # Risk thresholds
@@ -250,7 +350,7 @@ class HeartDiseasePredictor:
         )
         
         # 2. XGBoost - high performance gradient boosting
-        try:
+        if xgb is not None:
             self.models['xgboost'] = xgb.XGBClassifier(
                 n_estimators=200,
                 max_depth=6,
@@ -260,8 +360,8 @@ class HeartDiseasePredictor:
                 random_state=42,
                 eval_metric='logloss'
             )
-        except:
-            logger.warning("XGBoost not available, skipping...")
+        else:
+            logger.warning(f"XGBoost unavailable, skipping that model: {_XGB_IMPORT_ERROR}")
         
         # 3. Gradient Boosting - another boosting approach
         self.models['gradient_boosting'] = GradientBoostingClassifier(
@@ -301,127 +401,215 @@ class HeartDiseasePredictor:
         
         logger.info(f"Created {len(self.models)} ML models")
     
+    @staticmethod
+    def _score(model, X_test: pd.DataFrame, y_test: pd.Series) -> Dict[str, float]:
+        """
+        Score one fitted model on the held-out fold.
+
+        precision, recall and f1 are weighted averages over both classes, so on
+        a near-balanced set like this one they land close to accuracy.
+        """
+        y_pred = model.predict(X_test)
+        y_pred_proba = model.predict_proba(X_test)[:, 1]
+
+        return {
+            'accuracy': float((y_pred == y_test).mean()),
+            'precision': float(precision_score(y_test, y_pred, average='weighted', zero_division=0)),
+            'recall': float(recall_score(y_test, y_pred, average='weighted', zero_division=0)),
+            'f1': float(f1_score(y_test, y_pred, average='weighted', zero_division=0)),
+            'auc': float(roc_auc_score(y_test, y_pred_proba)),
+        }
+
     def train_models(self, X: pd.DataFrame, y: pd.Series):
         """Train all models and create ensemble"""
         logger.info("Training ML models...")
-        
-        # Split data
+
+        if not self.models:
+            raise RuntimeError("call create_models before train_models")
+
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=0.2, random_state=42, stratify=y
         )
-        
-        # Train individual models
+
+        # Fit the scaler on the training fold only, then apply it to the test
+        # fold. Scaling before the split let the test fold's mean and variance
+        # into the training features.
+        self.scaler = StandardScaler()
+        X_train = pd.DataFrame(
+            self.scaler.fit_transform(X_train), columns=X_train.columns, index=X_train.index
+        )
+        X_test = pd.DataFrame(
+            self.scaler.transform(X_test), columns=X_test.columns, index=X_test.index
+        )
+
+        # Kept for the features a caller omits at predict time. The old code
+        # substituted 0 while its comment said it used medians.
+        self.feature_medians = X_train.median().to_dict()
+
         for name, model in self.models.items():
             try:
                 logger.info(f"Training {name}...")
                 model.fit(X_train, y_train)
-                
-                # Evaluate
-                y_pred = model.predict(X_test)
-                y_pred_proba = model.predict_proba(X_test)[:, 1]
-                
-                # Store performance
-                self.performance_metrics[name] = {
-                    'accuracy': (y_pred == y_test).mean(),
-                    'precision': precision_score(y_test, y_pred, average='weighted'),
-                    'recall': recall_score(y_test, y_pred, average='weighted'),
-                    'f1': f1_score(y_test, y_pred, average='weighted'),
-                    'auc': roc_auc_score(y_test, y_pred_proba)
-                }
-                
+
+                self.performance_metrics[name] = self._score(model, X_test, y_test)
+
                 logger.info(f"{name} trained successfully - Accuracy: {self.performance_metrics[name]['accuracy']:.3f}")
-                
+
             except Exception as e:
                 logger.error(f"Error training {name}: {e}")
                 self.performance_metrics[name] = {'error': str(e)}
-        
-        # Create ensemble
+
+        # If nothing trained, say so here. The old code carried on and handed
+        # _create_ensemble an unfitted model, so the failure only surfaced as a
+        # NotFittedError from the first prediction.
+        trained = [n for n, m in self.performance_metrics.items() if 'error' not in m]
+        if not trained:
+            errors = {n: m['error'] for n, m in self.performance_metrics.items()}
+            raise RuntimeError(f"every model failed to train: {errors}")
+        logger.info(f"{len(trained)} of {len(self.models)} models trained")
+
         self._create_ensemble(X_train, y_train)
-        
-        # Create explainability tools
+
+        # Score the ensemble on the same held-out fold. predict_risk calls the
+        # ensemble, so a summary that only reported the individual models never
+        # measured the thing actually being used.
+        self.ensemble_metrics = self._score(self.ensemble_model, X_test, y_test)
+        logger.info(f"ensemble accuracy: {self.ensemble_metrics['accuracy']:.3f}")
+
         self._create_explainers(X_train)
-        
+
         logger.info("Model training completed!")
     
     def _create_ensemble(self, X_train: pd.DataFrame, y_train: pd.Series):
-        """Create voting ensemble from best models"""
+        """Create voting ensemble from the models that beat 0.7 accuracy"""
+        trained = {
+            name: metrics
+            for name, metrics in self.performance_metrics.items()
+            if 'error' not in metrics
+        }
+        if not trained:
+            raise RuntimeError("no trained model to build an ensemble from")
+
+        best_name = max(trained, key=lambda name: trained[name]['accuracy'])
+
         try:
-            # Get best performing models
-            best_models = []
-            for name, metrics in self.performance_metrics.items():
-                if 'error' not in metrics and metrics['accuracy'] > 0.7:
-                    best_models.append((name, self.models[name]))
-            
+            best_models = [
+                (name, self.models[name])
+                for name, metrics in trained.items()
+                if metrics['accuracy'] > 0.7
+            ]
+
             if len(best_models) >= 2:
-                # Create voting classifier
-                estimators = [(name, model) for name, model in best_models]
                 self.ensemble_model = VotingClassifier(
-                    estimators=estimators,
-                    voting='soft'
+                    estimators=best_models, voting='soft'
                 )
                 self.ensemble_model.fit(X_train, y_train)
                 logger.info(f"Created ensemble with {len(best_models)} models")
             else:
-                # Use best single model
-                best_name = max(self.performance_metrics.items(), 
-                              key=lambda x: x[1].get('accuracy', 0) if 'error' not in x[1] else 0)[0]
                 self.ensemble_model = self.models[best_name]
                 logger.info(f"Using best single model: {best_name}")
-                
+
         except Exception as e:
-            logger.error(f"Error creating ensemble: {e}")
-            # Fallback to random forest
-            self.ensemble_model = self.models['random_forest']
+            # Fall back to the best model that actually trained, not to
+            # random_forest, which may be the one that failed.
+            logger.error(f"Error creating ensemble, falling back to {best_name}: {e}")
+            self.ensemble_model = self.models[best_name]
     
     def _create_explainers(self, X_train: pd.DataFrame):
-        """Create SHAP and LIME explainers"""
-        try:
-            # SHAP explainer for tree-based models
-            if hasattr(self.ensemble_model, 'estimators_'):
-                # For ensemble, use first tree-based model
-                base_model = self.ensemble_model.estimators_[0][1]
-            else:
-                base_model = self.ensemble_model
-            
-            if hasattr(base_model, 'feature_importances_'):
-                self.shap_explainer = shap.TreeExplainer(base_model)
-                logger.info("SHAP explainer created")
-            
-            # LIME explainer
-            self.lime_explainer = lime_tabular.LimeTabularExplainer(
-                X_train.values,
-                feature_names=self.feature_names,
-                class_names=['No Heart Disease', 'Heart Disease'],
-                mode='classification'
-            )
-            logger.info("LIME explainer created")
-            
-        except Exception as e:
-            logger.error(f"Error creating explainers: {e}")
+        """Create SHAP and LIME explainers, where those libraries are installed"""
+        if shap is not None:
+            try:
+                # SHAP's TreeExplainer needs a tree model, so reach inside the
+                # voting ensemble for one rather than handing it the ensemble.
+                base_model = None
+                if hasattr(self.ensemble_model, 'estimators_'):
+                    for fitted in self.ensemble_model.estimators_:
+                        if hasattr(fitted, 'feature_importances_'):
+                            base_model = fitted
+                            break
+                elif hasattr(self.ensemble_model, 'feature_importances_'):
+                    base_model = self.ensemble_model
+
+                if base_model is not None:
+                    self.shap_explainer = shap.TreeExplainer(base_model)
+                    logger.info("SHAP explainer created")
+                else:
+                    logger.info("No tree model available, skipping SHAP")
+            except Exception as e:
+                logger.error(f"Error creating SHAP explainer: {e}")
+        else:
+            logger.info("shap not installed, skipping SHAP explanations")
+
+        if lime_tabular is not None:
+            try:
+                self.lime_explainer = lime_tabular.LimeTabularExplainer(
+                    X_train.values,
+                    feature_names=self.feature_names,
+                    class_names=['No Heart Disease', 'Heart Disease'],
+                    mode='classification'
+                )
+                logger.info("LIME explainer created")
+            except Exception as e:
+                logger.error(f"Error creating LIME explainer: {e}")
+        else:
+            logger.info("lime not installed, skipping LIME explanations")
     
+    def _predict_proba(self, features: np.ndarray) -> np.ndarray:
+        """
+        predict_proba on a bare array, with the training column names attached.
+
+        The models were fitted on DataFrames, so sklearn warns on every call
+        made with a plain array. SHAP and LIME both hand us arrays, so the
+        names go back on here.
+        """
+        frame = pd.DataFrame(np.asarray(features), columns=self.feature_names)
+        return self.ensemble_model.predict_proba(frame)
+
     def predict_risk(self, patient_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Predict cardiac risk for a patient"""
+        """Predict cardiac risk for a patient, in the raw clinical units"""
+        if self.ensemble_model is None or self.scaler is None:
+            raise RuntimeError(
+                "the predictor is not trained; call create_models then train_models"
+            )
+
         try:
-            # Prepare features
-            features = []
+            # Build the row in the order the model was trained on. Raw clinical
+            # values are expected here: age in years, chol in mg/dl.
+            raw = []
             for feature in self.feature_names:
                 if feature in patient_data:
-                    features.append(patient_data[feature])
+                    raw.append(float(patient_data[feature]))
                 else:
-                    # Use median values for missing features
-                    features.append(0)
-            
-            features_array = np.array(features).reshape(1, -1)
-            
-            # Make prediction
-            if self.ensemble_model is not None:
-                risk_prob = self.ensemble_model.predict_proba(features_array)[0]
-                risk_score = risk_prob[1]  # Probability of heart disease
-            else:
-                # Fallback to random forest
-                risk_prob = self.models['random_forest'].predict_proba(features_array)[0]
-                risk_score = risk_prob[1]
-            
+                    # An absent feature gets the training-fold median, which is
+                    # 0 in standardized space. The old code appended a raw 0,
+                    # which for age or cholesterol is not a median, it is an
+                    # impossible reading.
+                    raw.append(np.nan)
+
+            absent = [f for f in self.feature_names if f not in patient_data]
+
+            # Any placeholder survives the transform, because the values for
+            # absent features are overwritten immediately afterwards.
+            features_frame = pd.DataFrame(
+                [[0.0 if np.isnan(v) else v for v in raw]], columns=self.feature_names
+            )
+
+            # Standardize with the scaler fitted on the training fold. Without
+            # this the model saw an age of 65 where it was trained on values
+            # around zero, so every prediction was meaningless.
+            scaled = pd.DataFrame(
+                self.scaler.transform(features_frame), columns=self.feature_names
+            )
+
+            # The stored medians are already in standardized space.
+            for feature in absent:
+                scaled.loc[0, feature] = self.feature_medians.get(feature, 0.0)
+
+            features_array = scaled.to_numpy()
+
+            risk_prob = self._predict_proba(features_array)[0]
+            risk_score = risk_prob[1]  # Probability of heart disease
+
             # Determine risk level
             risk_level = self._get_risk_level(risk_score)
             
@@ -457,50 +645,80 @@ class HeartDiseasePredictor:
     def _generate_explanations(self, features_array: np.ndarray, patient_data: Dict[str, Any]) -> Dict[str, Any]:
         """Generate SHAP and LIME explanations"""
         explanations = {}
-        
-        try:
-            # SHAP explanations
-            if self.shap_explainer is not None:
-                shap_values = self.shap_explainer.shap_values(features_array)
-                if isinstance(shap_values, list):
-                    shap_values = shap_values[1]  # For binary classification
-                
-                # Get top features
-                feature_importance = dict(zip(self.feature_names, abs(shap_values[0])))
-                top_features = sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)[:5]
-                
-                explanations['shap'] = {
-                    'top_features': top_features,
-                    'feature_importance': feature_importance
-                }
-            
-            # LIME explanations
-            if self.lime_explainer is not None:
+
+        # One try per explainer. They used to share a block, so a SHAP failure
+        # meant no LIME explanation either.
+        if self.shap_explainer is not None:
+            try:
+                explanations['shap'] = self._shap_explanation(features_array)
+            except Exception as e:
+                logger.error(f"Error generating SHAP explanation: {e}")
+                explanations['shap_error'] = str(e)
+
+        if self.lime_explainer is not None:
+            try:
                 lime_exp = self.lime_explainer.explain_instance(
-                    features_array[0], 
-                    self.ensemble_model.predict_proba,
+                    features_array[0],
+                    self._predict_proba,
                     num_features=5
                 )
-                
                 explanations['lime'] = {
                     'explanation': str(lime_exp),
                     'feature_weights': lime_exp.as_list()
                 }
-                
-        except Exception as e:
-            logger.error(f"Error generating explanations: {e}")
-            explanations['error'] = str(e)
-        
+            except Exception as e:
+                logger.error(f"Error generating LIME explanation: {e}")
+                explanations['lime_error'] = str(e)
+
         return explanations
+
+    def _shap_explanation(self, features_array: np.ndarray) -> Dict[str, Any]:
+        """
+        Per-feature SHAP magnitudes for one patient, largest first.
+
+        shap returns a different shape per version for a binary classifier: a
+        list of one array per class, or a single (samples, features, classes)
+        array. The old code only unwrapped the list, so with a current shap it
+        left a 2D array per feature and sorting them raised "the truth value of
+        an array with more than one element is ambiguous".
+        """
+        shap_values = self.shap_explainer.shap_values(features_array)
+
+        if isinstance(shap_values, list):
+            values = np.asarray(shap_values[-1])
+        else:
+            values = np.asarray(shap_values)
+            if values.ndim == 3:
+                values = values[:, :, -1]
+
+        magnitudes = np.abs(values[0])
+        feature_importance = {
+            name: float(value) for name, value in zip(self.feature_names, magnitudes)
+        }
+        top_features = sorted(
+            feature_importance.items(), key=lambda item: item[1], reverse=True
+        )[:5]
+
+        return {'top_features': top_features, 'feature_importance': feature_importance}
     
     def get_model_performance_summary(self) -> Dict[str, Any]:
         """Get comprehensive model performance summary"""
+        trained = {
+            name: metrics
+            for name, metrics in self.performance_metrics.items()
+            if 'error' not in metrics
+        }
+
+        # max() on an empty dict raises, so before training this used to be a
+        # ValueError rather than a summary saying nothing is trained.
+        best_model = max(trained, key=lambda name: trained[name]['accuracy']) if trained else None
+
         return {
-            'models_trained': len([m for m in self.performance_metrics.values() if 'error' not in m]),
+            'models_trained': len(trained),
             'ensemble_created': self.ensemble_model is not None,
-            'best_model': max(self.performance_metrics.items(), 
-                            key=lambda x: x[1].get('accuracy', 0) if 'error' not in x[1] else 0)[0],
+            'best_model': best_model,
             'performance_metrics': self.performance_metrics,
+            'ensemble_metrics': self.ensemble_metrics,
             'explainability_available': {
                 'shap': self.shap_explainer is not None,
                 'lime': self.lime_explainer is not None
@@ -508,58 +726,67 @@ class HeartDiseasePredictor:
         }
     
     def save_models(self):
-        """Save trained models"""
-        try:
-            # Save ensemble model
-            if self.ensemble_model is not None:
-                with open(self.model_dir / 'ensemble_model.pkl', 'wb') as f:
-                    pickle.dump(self.ensemble_model, f)
-            
-            # Save individual models
-            for name, model in self.models.items():
-                with open(self.model_dir / f'{name}_model.pkl', 'wb') as f:
-                    pickle.dump(model, f)
-            
-            # Save explainers
-            if self.shap_explainer is not None:
-                with open(self.model_dir / 'shap_explainer.pkl', 'wb') as f:
-                    pickle.dump(self.shap_explainer, f)
-            
-            if self.lime_explainer is not None:
-                with open(self.model_dir / 'lime_explainer.pkl', 'wb') as f:
-                    pickle.dump(self.lime_explainer, f)
-            
-            logger.info("Models saved successfully!")
-            
-        except Exception as e:
-            logger.error(f"Error saving models: {e}")
+        """
+        Save the fitted models and the scaler.
+
+        One try per artifact. They used to share a block, and the last artifact
+        was the LIME explainer, which cannot be pickled at all: it holds a
+        lambda from BaseDiscretizer.__init__, so pickle raises "Can't get local
+        object". The message was "Error saving models", which read as though
+        nothing had been written when in fact everything before it had.
+        """
+        # The scaler is not optional. Without it a reloaded model has no way to
+        # standardize a new patient, which is the bug predict_risk had.
+        artifacts = {'scaler': self.scaler, 'ensemble_model': self.ensemble_model}
+        artifacts.update({f'{name}_model': model for name, model in self.models.items()})
+        if self.shap_explainer is not None:
+            artifacts['shap_explainer'] = self.shap_explainer
+
+        saved = 0
+        for name, artifact in artifacts.items():
+            if artifact is None:
+                continue
+            try:
+                with open(self.model_dir / f'{name}.pkl', 'wb') as f:
+                    pickle.dump(artifact, f)
+                saved += 1
+            except Exception as e:
+                logger.error(f"Could not save {name}: {e}")
+
+        # The LIME explainer is deliberately not saved. It is rebuilt from the
+        # training data in _create_explainers, which is cheap.
+        logger.info(f"Saved {saved} of {len(artifacts)} artifacts to {self.model_dir}")
 
 class HeartDiseasePlatform:
     """
     Main platform orchestrator for the Heart Disease AI System
     """
     
-    def __init__(self):
+    def __init__(self, data_dir: str = ".", model_dir: str = "models"):
+        # Both were hardcoded, so the only way to point the platform at
+        # anything other than the working directory was to chdir.
+        self.data_dir = data_dir
+        self.model_dir = model_dir
         self.data_processor = None
         self.risk_predictor = None
         self.is_running = False
-        
+
     def initialize_system(self):
         """Initialize the complete system"""
         logger.info("🚀 Initializing Heart Disease AI Platform...")
-        
+
         try:
             # Step 1: Initialize data processor
             logger.info("📊 Initializing data processor...")
-            self.data_processor = HeartDiseaseDataProcessor()
-            
+            self.data_processor = HeartDiseaseDataProcessor(data_dir=self.data_dir)
+
             # Step 2: Process data pipeline
             logger.info("🔄 Processing multi-institutional data...")
             X, y = self.data_processor.process_pipeline()
-            
+
             # Step 3: Initialize and train ML models
             logger.info("🤖 Initializing and training ML models...")
-            self.risk_predictor = HeartDiseasePredictor()
+            self.risk_predictor = HeartDiseasePredictor(model_dir=self.model_dir)
             self.risk_predictor.create_models(X.columns.tolist())
             self.risk_predictor.train_models(X, y)
             
@@ -687,20 +914,21 @@ class HeartDiseasePlatform:
         print("\n" + "="*80)
         logger.info("Demo completed successfully!")
 
-def main():
-    """Main entry point"""
+def main() -> bool:
+    """Main entry point. Returns whether the run succeeded."""
     print("🏥 Heart Disease AI Platform")
     print("="*50)
-    
-    # Initialize platform
+
     platform = HeartDiseasePlatform()
-    
-    # Initialize system
-    if platform.initialize_system():
-        # Run demo
-        platform.run_demo()
-    else:
+
+    if not platform.initialize_system():
         print("❌ Failed to initialize system. Please check logs for details.")
+        return False
+
+    platform.run_demo()
+    return True
 
 if __name__ == "__main__":
-    main()
+    # Exit non-zero on failure. This used to print the failure message and
+    # still exit 0, so nothing calling it could tell it had not worked.
+    sys.exit(0 if main() else 1)

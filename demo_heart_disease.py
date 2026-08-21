@@ -4,11 +4,14 @@ Simple Demo Script for Heart Disease AI Platform
 Shows how to use the platform for risk assessment
 """
 
-from heart_disease_ai_platform import HeartDiseasePlatform
-import json
+import argparse
+import sys
 
-def run_simple_demo():
-    """Run a simple demonstration of the platform"""
+from heart_disease_ai_platform import HeartDiseasePlatform
+
+
+def run_simple_demo() -> bool:
+    """Run a simple demonstration of the platform. Returns whether it worked."""
     print("🏥 Heart Disease AI Platform - Simple Demo")
     print("=" * 60)
     
@@ -25,7 +28,7 @@ def run_simple_demo():
             # Demo patient data
             demo_patients = [
                 {
-                    "name": "High Risk Patient",
+                    "name": "Patient A: 70, male, typical angina, 3 vessels",
                     "data": {
                         "patient_id": "DEMO_HIGH_001",
                         "age": 70,
@@ -44,7 +47,7 @@ def run_simple_demo():
                     }
                 },
                 {
-                    "name": "Medium Risk Patient", 
+                    "name": "Patient B: 55, female, atypical angina, 1 vessel",
                     "data": {
                         "patient_id": "DEMO_MED_001",
                         "age": 55,
@@ -63,7 +66,7 @@ def run_simple_demo():
                     }
                 },
                 {
-                    "name": "Low Risk Patient",
+                    "name": "Patient C: 35, female, no angina, 0 vessels",
                     "data": {
                         "patient_id": "DEMO_LOW_001",
                         "age": 35,
@@ -138,26 +141,28 @@ def run_simple_demo():
             print(f"Best Model: {perf_summary['best_model']}")
             
             print("\n✅ Demo completed successfully!")
-            
-        else:
-            print("❌ Failed to initialize platform")
-            
+            return True
+
+        print("❌ Failed to initialize platform")
+        return False
+
     except Exception as e:
         print(f"❌ Error during demo: {e}")
         print("Please ensure all dependencies are installed:")
-        print("pip install -r requirements_github.txt")
+        print("pip install -r requirements.txt")
+        return False
 
-def interactive_demo():
+def interactive_demo() -> bool:
     """Interactive demo where user can input patient data"""
     print("\n🎮 Interactive Demo Mode")
     print("=" * 40)
-    
+
     try:
         # Initialize platform
         platform = HeartDiseasePlatform()
         if not platform.initialize_system():
             print("❌ Failed to initialize platform for interactive demo")
-            return
+            return False
         
         print("✅ Platform ready for interactive use!")
         print("\nEnter patient data (press Enter to use default values):")
@@ -218,31 +223,60 @@ def interactive_demo():
                 print(f"  • {feature}: {importance:.3f}")
         
         print(f"\n✅ Interactive assessment completed!")
-        
+        return True
+
     except Exception as e:
         print(f"❌ Error in interactive demo: {e}")
+        return False
 
-if __name__ == "__main__":
+
+def main() -> bool:
+    """
+    Entry point. Defaults to the menu, which needs a terminal.
+
+    --simple skips the menu so the demo can be run from a script or from CI.
+    Piping into the old version hit EOFError on the first input() call.
+    """
+    parser = argparse.ArgumentParser(description="Heart Disease AI Platform demo")
+    parser.add_argument(
+        "--simple", action="store_true", help="run the predefined-patient demo and exit"
+    )
+    args = parser.parse_args()
+
+    if args.simple:
+        return run_simple_demo()
+
     print("🏥 Heart Disease AI Platform - Demo Suite")
     print("=" * 50)
-    
+
     while True:
         print("\nChoose demo mode:")
         print("1. Simple Demo (predefined patients)")
         print("2. Interactive Demo (input your own data)")
         print("3. Exit")
-        
-        choice = input("\nEnter your choice (1-3): ").strip()
-        
+
+        try:
+            choice = input("\nEnter your choice (1-3): ").strip()
+        except EOFError:
+            print("\nNo input available. Use --simple to run without a terminal.")
+            return False
+
         if choice == '1':
             run_simple_demo()
         elif choice == '2':
             interactive_demo()
         elif choice == '3':
             print("👋 Goodbye!")
-            break
+            return True
         else:
             print("❌ Invalid choice. Please enter 1, 2, or 3.")
-        
+
         if choice in ['1', '2']:
-            input("\nPress Enter to continue...")
+            try:
+                input("\nPress Enter to continue...")
+            except EOFError:
+                return True
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)
