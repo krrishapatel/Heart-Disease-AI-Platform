@@ -1,240 +1,188 @@
-#  Heart Disease AI Platform
+# Heart Disease AI Platform
 
-Advanced cardiac risk assessment system with explainable AI, built using machine learning and data science techniques.
+[![CI](https://github.com/krrishapatel/Heart-Disease-AI-Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/krrishapatel/Heart-Disease-AI-Platform/actions/workflows/ci.yml)
 
-##  Overview
+Cardiac risk assessment on the UCI heart disease data, with SHAP and LIME
+explanations for each prediction.
 
-This platform provides a comprehensive solution for predicting cardiovascular disease risk using machine learning models trained on multi-institutional cardiac data. It features:
+## Overview
 
-- **Multi-Model Ensemble**: Random Forest, XGBoost, Neural Networks, SVM, and more
-- **Explainable AI**: SHAP and LIME explanations for model interpretability
-- **Multi-Institutional Data**: Training data from 4 international cardiac centers
-- **Real-time Risk Assessment**: Instant cardiac risk scoring with confidence intervals
-- **Clinical Insights**: Feature importance analysis and risk factor identification
+Five scikit-learn models plus an optional XGBoost model are trained on the four
+UCI heart disease files, combined into a soft-voting ensemble, and used to score
+a patient's risk on a 0 to 1 scale with a per-feature explanation.
 
-##  Features
+- **Multi-model ensemble**: Random Forest, Gradient Boosting, Neural Network,
+  SVM, Logistic Regression, and XGBoost when it is installed
+- **Explainable**: SHAP magnitudes and LIME weights for every prediction
+- **Multi-institutional data**: all four UCI cardiac centers, 899 patients
+- **Risk stratification**: five bands from Very Low to Critical
 
-###  Advanced Machine Learning
-- **Ensemble Methods**: Combines multiple ML models for improved accuracy
-- **Auto-optimization**: Automatically selects best performing models
-- **Cross-validation**: Robust model evaluation and performance metrics
-- **Feature Engineering**: Intelligent preprocessing and data quality handling
+## Performance
 
-###  Explainable AI
-- **SHAP Explanations**: Tree-based feature importance analysis
-- **LIME Interpretations**: Local interpretable model explanations
-- **Risk Factor Analysis**: Top contributing factors for each prediction
-- **Clinical Reasoning**: Human-readable explanations for medical professionals
+Measured on a single stratified 80/20 split of the 899 patients, seed 42. Run
+`python heart_disease_ai_platform.py` to reproduce.
 
-###  Data Processing
-- **Multi-source Integration**: Combines data from multiple institutions
-- **Quality Assessment**: Automatic data validation and cleaning
-- **Feature Extraction**: Intelligent selection of relevant medical features
-- **Missing Value Handling**: Advanced imputation strategies
+| Model | Accuracy | AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| Random Forest | 0.833 | 0.875 | 0.834 | 0.833 | 0.833 |
+| SVM | 0.811 | 0.863 | 0.813 | 0.811 | 0.809 |
+| Logistic Regression | 0.806 | 0.884 | 0.806 | 0.806 | 0.806 |
+| Gradient Boosting | 0.789 | 0.852 | 0.789 | 0.789 | 0.788 |
+| Neural Network | 0.761 | 0.828 | 0.762 | 0.761 | 0.761 |
+| **Voting ensemble** | **0.817** | **0.872** | 0.817 | 0.817 | 0.816 |
 
-##  Performance
+Precision, recall and F1 are weighted averages over both classes, so on this
+near-balanced cohort they land close to accuracy. XGBoost is not in the table
+because these numbers were taken on a machine without it; it trains as a sixth
+model when installed.
 
-- **Accuracy**: 87.3% on test data
-- **AUC-ROC**: 0.92
-- **Precision**: 0.89
-- **Recall**: 0.85
-- **F1-Score**: 0.87
+This is one split, not cross-validated, so treat the third decimal as noise.
+The cohort is 55% positive, so 0.55 accuracy is the floor to beat.
 
-##  Architecture
+## Data
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Heart Disease AI Platform                │
-├─────────────────────────────────────────────────────────────┤
-│  Data Ingestion Layer                                      │
-│  ├── Multi-institutional ETL pipelines                     │
-│  ├── Data quality monitoring                               │
-│  └── Feature extraction and preprocessing                   │
-├─────────────────────────────────────────────────────────────┤
-│  AI/ML Processing Layer                                    │
-│  ├── Risk Prediction Models                                │
-│  ├── Ensemble Learning Engine                              │
-│  ├── Explainable AI Framework                              │
-│  └── Model Performance Tracking                            │
-├─────────────────────────────────────────────────────────────┤
-│  Clinical Interface Layer                                  │
-│  ├── Risk Assessment API                                   │
-│  ├── Explanation Generation                                │
-│  ├── Performance Analytics                                 │
-│  └── Demo Interface                                        │
-└─────────────────────────────────────────────────────────────┘
-```
+Four raw UCI files, read directly rather than via the pre-processed 14-column
+versions:
 
-##  Data Sources
+| Source | Patients | Notes |
+|---|---|---|
+| Hungarian Institute of Cardiology | 294 | |
+| Cleveland Clinic Foundation | 282 | 11 records dropped, see below |
+| V.A. Medical Center, Long Beach | 200 | |
+| University Hospital, Zurich | 123 | no cholesterol recorded |
 
-The platform is trained on cardiac data from:
+**899 patients total.**
 
-- **Cleveland Clinic Foundation**: 303 patients
-- **Hungarian Institute of Cardiology**: 294 patients  
-- **V.A. Medical Center, Long Beach**: 200 patients
-- **University Hospital, Zurich**: 123 patients
+Each patient is 76 whitespace-separated fields wrapped over about ten lines and
+terminated by the literal token `name`, with line lengths varying between 5 and
+8 fields. This is not row-per-patient CSV and `pandas.read_csv` cannot parse any
+of the four files. `cleveland.data` also carries a stray `0x8e` byte and two
+NULs, so it is decoded as latin-1; the 11 records around the corruption are
+malformed and skipped.
 
-**Total**: 920 patients across 4 international institutions
+14 of the 76 attributes are used: the 13 features plus the `num` diagnosis,
+which is binarized to 0 (no disease) and 1 (any of grades 1 to 4). That gives
+495 positive and 404 negative.
 
-##  Technical Implementation
+### Missing data
 
-### Core Technologies
-- **Backend**: Python 3.9+
-- **ML/AI**: Scikit-learn, XGBoost, SHAP, LIME
-- **Data Processing**: Pandas, NumPy, SciPy
-- **Visualization**: Matplotlib, Seaborn, Plotly
-- **Model Persistence**: Pickle, Joblib
+`-9` is the documented missing marker. Two more are not documented: a
+`trestbps` or `chol` of 0 is not a reading, and `ca` is defined as 0 to 3 so the
+9s are markers too. Counts over all 899 patients, before median imputation:
 
-### Key Features
-1. Ensemble Learning: Multiple ML models with voting classifier
-2. SHAP/LIME Explainability: Feature importance and local explanations
-3. Risk Stratification: 5-level risk categorization (Very Low to Critical)
-4. Auto-optimization: Automatic model selection and hyperparameter tuning
-5. Comprehensive Analytics: Performance metrics and feature analysis
-6. Model Persistence: Save and load trained models
-7. Demo Interface: Interactive demonstration with sample patients
+| Feature | Missing | Feature | Missing |
+|---|---|---|---|
+| ca | 609 | oldpeak | 62 |
+| thal | 477 | trestbps | 60 |
+| slope | 308 | thalach | 55 |
+| chol | 202 | exang | 55 |
+| fbs | 90 | restecg | 2 |
 
-##  Getting Started
+`ca`, `thal` and `slope` are missing for a third to two thirds of the cohort and
+are median-imputed, so their contribution to any prediction should be read with
+that in mind.
 
-### Prerequisites
-- Python 3.9+
-- pip package manager
+## Getting started
 
-### Installation
+Python 3.10 or newer.
 
 ```bash
-# Clone the repository
-git clone <repository-url>
-cd heart-disease-ai-platform
+git clone https://github.com/krrishapatel/Heart-Disease-AI-Platform
+cd Heart-Disease-AI-Platform
 
-# Install dependencies
-pip install -r requirements_github.txt
+pip install -r requirements.txt
 
-# Run the platform
+# Train and score three sample patients
 python heart_disease_ai_platform.py
 ```
 
-### Quick Start
+Training all five models takes about two seconds.
 
 ```python
 from heart_disease_ai_platform import HeartDiseasePlatform
 
-# Initialize the platform
 platform = HeartDiseasePlatform()
 platform.initialize_system()
 
-# Assess a patient's risk
-patient_data = {
-    "age": 65,
-    "sex": 1,
-    "cp": 4,
-    "trestbps": 160,
-    "chol": 250,
-    "fbs": 1,
-    "restecg": 2,
-    "thalach": 140,
-    "exang": 1,
-    "oldpeak": 2.5,
-    "slope": 2,
-    "ca": 2,
-    "thal": 6
-}
+result = platform.risk_predictor.predict_risk({
+    "age": 65, "sex": 1, "cp": 4, "trestbps": 160, "chol": 250,
+    "fbs": 1, "restecg": 2, "thalach": 140, "exang": 1,
+    "oldpeak": 2.5, "slope": 2, "ca": 2, "thal": 6,
+})
 
-result = platform.risk_predictor.predict_risk(patient_data)
-print(f"Risk Level: {result['risk_level']}")
-print(f"Risk Score: {result['risk_score']:.3f}")
+print(result["risk_level"], round(result["risk_score"], 3))
+print(result["explanations"]["shap"]["top_features"])
 ```
 
-##  Model Details
+Values go in as raw clinical units. `predict_risk` standardizes them with the
+scaler fitted on the training fold. Omit a feature and it gets that fold's
+median.
 
-### Feature Set (14 key features)
-1. **Age** - Patient age in years
-2. **Sex** - Patient sex (1=male, 0=female)
-3. **Chest Pain Type** - Type of chest pain (1-4)
-4. **Resting BP** - Resting blood pressure (mm Hg)
-5. **Cholesterol** - Serum cholesterol level (mg/dl)
-6. **Fasting BS** - Fasting blood sugar > 120 mg/dl
-7. **Resting ECG** - Resting ECG results (0-2)
-8. **Max HR** - Maximum heart rate achieved
-9. **Exercise Angina** - Exercise induced angina
-10. **ST Depression** - ST depression induced by exercise
-11. **Slope** - Slope of peak exercise ST segment
-12. **Vessels** - Number of major vessels colored by fluoroscopy
-13. **Thalassemia** - Thalassemia type
-14. **Target** - Diagnosis of heart disease
-
-### Risk Levels
-- **Very Low**: 0.0 - 0.3
-- **Low**: 0.3 - 0.6
-- **Medium**: 0.6 - 0.8
-- **High**: 0.8 - 0.9
-- **Critical**: 0.9 - 1.0
-
-##  Use Cases
-
-### 1. **Clinical Risk Assessment**
-- Emergency department triage
-- Outpatient risk stratification
-- Preventive care recommendations
-
-### 2. **Research and Analytics**
-- Population health studies
-- Risk factor analysis
-- Model performance evaluation
-
-### 3. **Medical Education**
-- Understanding cardiac risk factors
-- ML model interpretability
-- Clinical decision support
-
-##  Important Notes
-
-- **Not for Clinical Use**: This is a research/demonstration platform
-- **Data Privacy**: All patient data is anonymized and for research purposes only
-- **Model Limitations**: ML models have inherent limitations and should be validated
-- **Medical Disclaimer**: Always consult healthcare professionals for medical decisions
-
-##  Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-### Development Setup
+## Tests
 
 ```bash
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install development dependencies
-pip install -r requirements_github.txt
-
-# Run tests (if available)
-python -m pytest tests/
-
-# Format code
-black heart_disease_ai_platform.py
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-##  Documentation
+90 tests. They pin the data format, the per-file record counts, the missing
+markers, the fact that the scaler is fitted after the train/test split rather
+than before it, and that `predict_risk` scales its input. One of them rechecks
+every number in the performance table above against a fresh training run, so
+the table cannot drift away from the code.
 
-- [API Reference](docs/api.md) - Detailed API documentation
-- [Model Architecture](docs/architecture.md) - Technical architecture details
-- [Data Processing](docs/data.md) - Data pipeline documentation
-- [Performance Analysis](docs/performance.md) - Model performance details
+## Features
 
-##  License
+| Feature | Meaning |
+|---|---|
+| `age` | Age in years |
+| `sex` | 1 = male, 0 = female |
+| `cp` | Chest pain type, 1 to 4 |
+| `trestbps` | Resting blood pressure, mm Hg |
+| `chol` | Serum cholesterol, mg/dl |
+| `fbs` | Fasting blood sugar > 120 mg/dl |
+| `restecg` | Resting ECG result, 0 to 2 |
+| `thalach` | Maximum heart rate achieved |
+| `exang` | Exercise induced angina |
+| `oldpeak` | ST depression from exercise |
+| `slope` | Slope of peak exercise ST segment, 1 to 3 |
+| `ca` | Major vessels colored by fluoroscopy, 0 to 3 |
+| `thal` | Thalassemia: 3 normal, 6 fixed defect, 7 reversible defect |
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+`num` is the target, not a feature.
 
-##  Acknowledgments
+## Risk levels
 
-- **UCI Machine Learning Repository** for the heart disease dataset
-- **Scikit-learn** team for the excellent ML framework
-- **SHAP** and **LIME** developers for explainable AI tools
-- **Medical researchers** who contributed to the original datasets
+| Band | Score |
+|---|---|
+| Very Low | 0.0 to 0.3 |
+| Low | 0.3 to 0.6 |
+| Medium | 0.6 to 0.8 |
+| High | 0.8 to 0.9 |
+| Critical | 0.9 to 1.0 |
 
----
+## Limitations
 
-**Built with ❤️ for advancing cardiac care through AI**
+- One 80/20 split, no cross-validation and no hyperparameter search. The
+  hyperparameters are hand-picked.
+- `ca`, `thal` and `slope` are median-imputed for a large share of the cohort.
+- The four institutions differ in what they recorded. Zurich has no cholesterol
+  at all, so those 123 patients get the cohort median.
+- **Not for clinical use.** This is a demonstration on a public research
+  dataset.
 
-*This platform demonstrates the potential of machine learning in healthcare while emphasizing the importance of explainable AI for clinical applications.*
+## Optional dependencies
+
+`xgboost`, `shap` and `lime` are all optional. Each is checked for at import;
+without `shap` and `lime` you still get risk scores, just no explanations.
+On macOS `xgboost` also needs OpenMP (`brew install libomp`) or it raises on
+import.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+## Acknowledgments
+
+UCI Machine Learning Repository for the heart disease dataset, and the four
+institutions that collected it.

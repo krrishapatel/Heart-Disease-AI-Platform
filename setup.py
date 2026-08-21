@@ -3,35 +3,42 @@
 Setup script for Heart Disease AI Platform
 """
 
-from setuptools import setup, find_packages
 import os
 
-# Read the README file
-def read_readme():
-    readme_path = os.path.join(os.path.dirname(__file__), 'README_github.md')
-    if os.path.exists(readme_path):
-        with open(readme_path, 'r', encoding='utf-8') as f:
-            return f.read()
-    return "Heart Disease AI Platform - Advanced cardiac risk assessment system"
+from setuptools import setup
 
-# Read requirements
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+# Was README_github.md, which does not exist in this repo, so the description
+# always fell back to the one-line placeholder.
+def read_readme():
+    with open(os.path.join(HERE, 'README.md'), 'r', encoding='utf-8') as f:
+        return f.read()
+
+
+# Was requirements_github.txt, which does not exist either, so install_requires
+# came out empty and pip installed the package with no dependencies at all.
 def read_requirements():
-    req_path = os.path.join(os.path.dirname(__file__), 'requirements_github.txt')
-    if os.path.exists(req_path):
-        with open(req_path, 'r', encoding='utf-8') as f:
-            return [line.strip() for line in f if line.strip() and not line.startswith('#')]
-    return []
+    with open(os.path.join(HERE, 'requirements.txt'), 'r', encoding='utf-8') as f:
+        return [
+            line.strip() for line in f
+            if line.strip() and not line.startswith('#')
+        ]
+
 
 setup(
     name="heart-disease-ai-platform",
     version="1.0.0",
-    author="Your Name",
-    author_email="your.email@example.com",
+    author="Krrisha Patel",
+    url="https://github.com/krrishapatel/Heart-Disease-AI-Platform",
     description="Advanced cardiac risk assessment system with explainable AI",
     long_description=read_readme(),
     long_description_content_type="text/markdown",
-    url="https://github.com/yourusername/heart-disease-ai-platform",
-    packages=find_packages(),
+    # There is no package directory here, just two top-level modules.
+    # find_packages() returned an empty list, so nothing was installed and the
+    # console scripts below could not import their entry points.
+    py_modules=["heart_disease_ai_platform", "demo_heart_disease"],
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Healthcare Industry",
@@ -39,56 +46,40 @@ setup(
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
         "Topic :: Scientific/Engineering :: Artificial Intelligence",
         "Topic :: Scientific/Engineering :: Medical Science Apps.",
     ],
-    python_requires=">=3.9",
+    # 3.10 and 3.12 are what CI runs. 3.9 was claimed but never tested.
+    python_requires=">=3.10",
     install_requires=read_requirements(),
     extras_require={
         "dev": [
             "pytest>=7.0.0",
-            "pytest-cov>=4.0.0",
-            "black>=23.0.0",
-            "flake8>=6.0.0",
-            "mypy>=1.0.0",
-        ],
-        "full": [
-            "tensorflow>=2.13.0",
-            "torch>=2.0.0",
-            "fastapi>=0.100.0",
-            "uvicorn>=0.23.0",
         ],
     },
     entry_points={
         "console_scripts": [
             "heart-disease-ai=heart_disease_ai_platform:main",
             "heart-disease-demo=demo_heart_disease:main",
-            "heart-disease-test=test_platform:main",
         ],
     },
-    include_package_data=True,
-    package_data={
-        "": ["*.data", "*.names", "*.txt", "*.md"],
-    },
+    # The four .data files are not packaged. The loader reads them from its
+    # data_dir, which defaults to the working directory, so run from a clone.
     keywords=[
         "heart disease",
         "cardiac risk",
         "machine learning",
-        "AI",
         "healthcare",
-        "medical",
         "SHAP",
         "LIME",
         "explainable AI",
-        "cardiovascular",
         "risk assessment",
     ],
     project_urls={
-        "Bug Reports": "https://github.com/yourusername/heart-disease-ai-platform/issues",
-        "Source": "https://github.com/yourusername/heart-disease-ai-platform",
-        "Documentation": "https://github.com/yourusername/heart-disease-ai-platform#readme",
+        "Bug Reports": "https://github.com/krrishapatel/Heart-Disease-AI-Platform/issues",
+        "Source": "https://github.com/krrishapatel/Heart-Disease-AI-Platform",
     },
 )
