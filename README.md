@@ -11,11 +11,11 @@ Five scikit-learn models plus an optional XGBoost model are trained on the four
 UCI heart disease files, combined into a soft-voting ensemble, and used to score
 a patient's risk on a 0 to 1 scale with a per-feature explanation.
 
-- **Multi-model ensemble**: Random Forest, Gradient Boosting, Neural Network,
+- Models: Random Forest, Gradient Boosting, Neural Network,
   SVM, Logistic Regression, and XGBoost when it is installed
-- **Explainable**: SHAP magnitudes and LIME weights for every prediction
-- **Multi-institutional data**: all four UCI cardiac centers, 899 patients
-- **Risk stratification**: five bands from Very Low to Critical
+- Explanations: SHAP magnitudes and LIME weights for every prediction
+- Data: all four UCI cardiac centers, 899 patients
+- Risk bands: five, from Very Low to Critical
 
 ## Performance
 
@@ -51,7 +51,7 @@ versions:
 | V.A. Medical Center, Long Beach | 200 | |
 | University Hospital, Zurich | 123 | no cholesterol recorded |
 
-**899 patients total.**
+899 patients total.
 
 Each patient is 76 whitespace-separated fields wrapped over about ten lines and
 terminated by the literal token `name`, with line lengths varying between 5 and
