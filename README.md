@@ -51,7 +51,7 @@ versions:
 | V.A. Medical Center, Long Beach | 200 | |
 | University Hospital, Zurich | 123 | no cholesterol recorded |
 
-899 patients total.
+**899 patients total.**
 
 Each patient is 76 whitespace-separated fields wrapped over about ten lines and
 terminated by the literal token `name`, with line lengths varying between 5 and
