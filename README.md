@@ -31,6 +31,8 @@ Measured on a single stratified 80/20 split of the 899 patients, seed 42. Run
 | Neural Network | 0.761 | 0.828 | 0.762 | 0.761 | 0.761 |
 | **Voting ensemble** | **0.817** | **0.872** | 0.817 | 0.817 | 0.816 |
 
+![Accuracy and ROC AUC by model](docs/models.png)
+
 Precision, recall and F1 are weighted averages over both classes, so on this
 near-balanced cohort they land close to accuracy. XGBoost is not in the table
 because these numbers were taken on a machine without it; it trains as a sixth
