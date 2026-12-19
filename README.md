@@ -20,7 +20,7 @@ a patient's risk on a 0 to 1 scale with a per-feature explanation.
 ## Performance
 
 Measured on a single stratified 80/20 split of the 899 patients, seed 42. Run
-`python heart_disease_ai_platform.py` to reproduce.
+`python heart_disease_ai_platform.py` to reproduce (measured with scikit-learn 1.7.2, which CI pins in `constraints-ci.txt`).
 
 | Model | Accuracy | AUC | Precision | Recall | F1 |
 |---|---|---|---|---|---|

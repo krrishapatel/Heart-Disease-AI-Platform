@@ -1,0 +1,4 @@
+# CI installs these exact versions so the README metrics are checked against the
+# library versions they were measured with. Newer scikit-learn releases shift
+# Gradient Boosting slightly (1.10.0 gives 0.767 accuracy instead of 0.789).
+scikit-learn==1.7.2
