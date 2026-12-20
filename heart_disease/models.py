@@ -23,6 +23,9 @@ from sklearn.model_selection import train_test_split
 # that logged it and moved on. Nothing ever trained.
 from sklearn.metrics import roc_auc_score, precision_score, recall_score, f1_score
 from sklearn.preprocessing import StandardScaler
+from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.metrics import brier_score_loss
 
 from . import explain
 
@@ -39,12 +42,30 @@ except Exception as exc:
 
 logger = logging.getLogger(__name__)
 
+
+def expected_calibration_error(y_true, y_prob, n_bins: int = 10) -> float:
+    """
+    Average gap between predicted risk and observed rate, over equal-width
+    bins, weighted by how many patients land in each bin. 0 means every bin's
+    mean prediction equals its share of positives.
+    """
+    y_true = np.asarray(y_true, dtype=float)
+    y_prob = np.asarray(y_prob, dtype=float)
+    bins = np.minimum((y_prob * n_bins).astype(int), n_bins - 1)
+
+    error = 0.0
+    for b in range(n_bins):
+        in_bin = bins == b
+        if in_bin.any():
+            error += in_bin.mean() * abs(y_true[in_bin].mean() - y_prob[in_bin].mean())
+    return float(error)
+
 class HeartDiseasePredictor:
     """
     Advanced cardiac risk prediction system with ensemble methods and explainable AI
     """
     
-    def __init__(self, model_dir: str = "models"):
+    def __init__(self, model_dir: str = "models", calibrate: bool = True):
         self.model_dir = Path(model_dir)
         self.model_dir.mkdir(exist_ok=True)
         
@@ -65,6 +86,15 @@ class HeartDiseasePredictor:
         # Model performance tracking
         self.performance_metrics = {}
         self.ensemble_metrics = {}
+
+        # Platt scaling on top of the ensemble, so a risk score of 0.7 means
+        # roughly 70 of 100 such patients have heart disease. Fitted with
+        # 5-fold cross-validation inside the training fold, so the calibrator
+        # never sees the patients it is fitted to the ensemble on, and the
+        # test fold stays untouched for the before and after comparison.
+        self.calibrate = calibrate
+        self.calibrated_model = None
+        self.calibration_metrics = {}
         self.feature_importance = {}
         
         # Risk thresholds
@@ -218,6 +248,9 @@ class HeartDiseasePredictor:
         self.ensemble_metrics = self._score(self.ensemble_model, X_test, y_test)
         logger.info(f"ensemble accuracy: {self.ensemble_metrics['accuracy']:.3f}")
 
+        if self.calibrate:
+            self._calibrate(X_train, y_train, X_test, y_test)
+
         self._create_explainers(X_train)
 
         logger.info("Model training completed!")
@@ -263,6 +296,34 @@ class HeartDiseasePredictor:
         self.shap_explainer = explain.build_shap_explainer(self.ensemble_model)
         self.lime_explainer = explain.build_lime_explainer(X_train, self.feature_names)
 
+    def _calibrate(self, X_train: pd.DataFrame, y_train: pd.Series,
+                   X_test: pd.DataFrame, y_test: pd.Series):
+        """Fit the calibrated ensemble and score it against the raw one."""
+        try:
+            calibrated = CalibratedClassifierCV(
+                clone(self.ensemble_model), method='sigmoid', cv=5, n_jobs=-1
+            )
+            calibrated.fit(X_train, y_train)
+        except Exception as e:
+            logger.error(f"Calibration failed, using raw ensemble scores: {e}")
+            return
+
+        before = self.ensemble_model.predict_proba(X_test)[:, 1]
+        after = calibrated.predict_proba(X_test)[:, 1]
+
+        self.calibrated_model = calibrated
+        self.calibration_metrics = {
+            'brier_before': float(brier_score_loss(y_test, before)),
+            'brier_after': float(brier_score_loss(y_test, after)),
+            'ece_before': expected_calibration_error(y_test, before),
+            'ece_after': expected_calibration_error(y_test, after),
+            'auc_after': float(roc_auc_score(y_test, after)),
+        }
+        logger.info(
+            f"calibration: Brier {self.calibration_metrics['brier_before']:.4f} "
+            f"-> {self.calibration_metrics['brier_after']:.4f}"
+        )
+
     def _predict_proba(self, features: np.ndarray) -> np.ndarray:
         """
         predict_proba on a bare array, with the training column names attached.
@@ -272,7 +333,8 @@ class HeartDiseasePredictor:
         names go back on here.
         """
         frame = pd.DataFrame(np.asarray(features), columns=self.feature_names)
-        return self.ensemble_model.predict_proba(frame)
+        model = self.calibrated_model if self.calibrated_model is not None else self.ensemble_model
+        return model.predict_proba(frame)
 
     def predict_risk(self, patient_data: Dict[str, Any]) -> Dict[str, Any]:
         """Predict cardiac risk for a patient, in the raw clinical units"""
@@ -385,6 +447,7 @@ class HeartDiseasePredictor:
             'best_model': best_model,
             'performance_metrics': self.performance_metrics,
             'ensemble_metrics': self.ensemble_metrics,
+            'calibration_metrics': self.calibration_metrics,
             'explainability_available': {
                 'shap': self.shap_explainer is not None,
                 'lime': self.lime_explainer is not None
@@ -403,7 +466,11 @@ class HeartDiseasePredictor:
         """
         # The scaler is not optional. Without it a reloaded model has no way to
         # standardize a new patient, which is the bug predict_risk had.
-        artifacts = {'scaler': self.scaler, 'ensemble_model': self.ensemble_model}
+        artifacts = {
+            'scaler': self.scaler,
+            'ensemble_model': self.ensemble_model,
+            'calibrated_model': self.calibrated_model,
+        }
         artifacts.update({f'{name}_model': model for name, model in self.models.items()})
         if self.shap_explainer is not None:
             artifacts['shap_explainer'] = self.shap_explainer

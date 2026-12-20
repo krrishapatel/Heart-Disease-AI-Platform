@@ -79,6 +79,10 @@ class HeartDiseasePlatform:
         print(f"   • Ensemble Created: {performance_summary['ensemble_created']}")
         print(f"   • Best Model: {performance_summary['best_model']}")
         print(f"   • Explainability: SHAP={performance_summary['explainability_available']['shap']}, LIME={performance_summary['explainability_available']['lime']}")
+        calibration = performance_summary['calibration_metrics']
+        if calibration:
+            print(f"   • Calibration (Brier, lower is better): "
+                  f"{calibration['brier_before']:.4f} raw, {calibration['brier_after']:.4f} calibrated")
         
         # Feature information
         print(f"\n🔍 FEATURE INFORMATION:")

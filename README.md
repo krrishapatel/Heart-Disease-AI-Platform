@@ -41,6 +41,14 @@ model when installed.
 This is one split, not cross-validated, so treat the third decimal as noise.
 The cohort is 55% positive, so 0.55 accuracy is the floor to beat.
 
+### Calibration
+
+Risk scores go through Platt scaling, fitted with 5-fold cross-validation inside
+the training fold. On the 180-patient test split the Brier score goes from
+0.1384 to 0.1364 and AUC stays at 0.873. Expected calibration error moves from
+0.047 to 0.051, which is noise at this size: the soft-voting ensemble was
+already close to calibrated, so the change is small.
+
 ## Data
 
 Four raw UCI files, read directly rather than via the pre-processed 14-column
@@ -138,7 +146,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-90 tests. They pin the data format, the per-file record counts, the missing
+114 tests. They pin the data format, the per-file record counts, the missing
 markers, the fact that the scaler is fitted after the train/test split rather
 than before it, and that `predict_risk` scales its input. One of them rechecks
 every number in the performance table above against a fresh training run, so
