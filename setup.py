@@ -35,9 +35,9 @@ setup(
     description="Advanced cardiac risk assessment system with explainable AI",
     long_description=read_readme(),
     long_description_content_type="text/markdown",
-    # There is no package directory here, just two top-level modules.
-    # find_packages() returned an empty list, so nothing was installed and the
-    # console scripts below could not import their entry points.
+    # The code lives in the heart_disease package. The two top-level modules
+    # are the entry points the console scripts below import.
+    packages=["heart_disease"],
     py_modules=["heart_disease_ai_platform", "demo_heart_disease"],
     classifiers=[
         "Development Status :: 4 - Beta",

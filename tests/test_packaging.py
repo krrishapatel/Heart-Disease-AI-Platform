@@ -4,7 +4,7 @@ Tests for setup.py and the demo entry point.
 setup.py read README_github.md and requirements_github.txt, neither of which is
 in this repo, so install_requires came out empty and pip would install the
 package with no dependencies. find_packages() also returned an empty list,
-because there is no package directory here, only two top-level modules.
+because at the time there was no package directory, only two top-level modules.
 """
 
 import runpy
@@ -47,7 +47,9 @@ def test_long_description_is_the_readme(setup_kwargs):
 
 
 def test_modules_are_declared(setup_kwargs):
-    """py_modules, not find_packages. There is no package directory."""
+    """The heart_disease package plus the two top-level entry modules."""
+    assert setup_kwargs["packages"] == ["heart_disease"]
+    assert (REPO_ROOT / "heart_disease" / "__init__.py").exists()
     assert set(setup_kwargs["py_modules"]) == {
         "heart_disease_ai_platform",
         "demo_heart_disease",

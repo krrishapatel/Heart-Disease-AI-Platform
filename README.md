@@ -120,6 +120,17 @@ Values go in as raw clinical units. `predict_risk` standardizes them with the
 scaler fitted on the training fold. Omit a feature and it gets that fold's
 median.
 
+## Layout
+
+| Module | What it does |
+|---|---|
+| `heart_disease/data.py` | Reads the raw UCI files, cleans and imputes |
+| `heart_disease/models.py` | Trains the models and the ensemble, scores risk |
+| `heart_disease/explain.py` | SHAP and LIME explanations |
+| `heart_disease/platform.py` | Runs the whole pipeline and the demo |
+
+`heart_disease_ai_platform.py` is the entry point and re-exports the package.
+
 ## Tests
 
 ```bash
