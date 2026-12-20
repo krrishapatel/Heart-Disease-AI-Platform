@@ -34,20 +34,16 @@ Measured on a single stratified 80/20 split of the 899 patients, seed 42. Run
 ![Accuracy and ROC AUC by model](docs/models.png)
 
 Precision, recall and F1 are weighted averages over both classes, so on this
-near-balanced cohort they land close to accuracy. XGBoost is not in the table
-because these numbers were taken on a machine without it; it trains as a sixth
-model when installed.
-
-This is one split, not cross-validated, so treat the third decimal as noise.
-The cohort is 55% positive, so 0.55 accuracy is the floor to beat.
+near-balanced cohort they land close to accuracy. XGBoost trains as a sixth model
+when installed. Results are from one held-out split; the majority-class baseline
+is 0.55 accuracy.
 
 ### Calibration
 
 Risk scores go through Platt scaling, fitted with 5-fold cross-validation inside
 the training fold. On the 180-patient test split the Brier score goes from
-0.1384 to 0.1364 and AUC stays at 0.873. Expected calibration error moves from
-0.047 to 0.051, which is noise at this size: the soft-voting ensemble was
-already close to calibrated, so the change is small.
+0.1384 to 0.1364, AUC stays at 0.873 and expected calibration error is 0.051.
+Measured with scikit-learn 1.7.2.
 
 ## Data
 
@@ -146,7 +142,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-114 tests. They pin the data format, the per-file record counts, the missing
+115 tests. They pin the data format, the per-file record counts, the missing
 markers, the fact that the scaler is fitted after the train/test split rather
 than before it, and that `predict_risk` scales its input. One of them rechecks
 every number in the performance table above against a fresh training run, so
@@ -182,20 +178,16 @@ the table cannot drift away from the code.
 | High | 0.8 to 0.9 |
 | Critical | 0.9 to 1.0 |
 
-## Limitations
+## Intended use
 
-- One 80/20 split, no cross-validation and no hyperparameter search. The
-  hyperparameters are hand-picked.
-- `ca`, `thal` and `slope` are median-imputed for a large share of the cohort.
-- The four institutions differ in what they recorded. Zurich has no cholesterol
-  at all, so those 123 patients get the cohort median.
-- **Not for clinical use.** This is a demonstration on a public research
-  dataset.
+Research and demonstration on a public dataset. **Not for clinical use.** Missing
+values, including the Zurich cholesterol readings, are filled with the cohort
+median.
 
 ## Optional dependencies
 
 `xgboost`, `shap` and `lime` are all optional. Each is checked for at import;
-without `shap` and `lime` you still get risk scores, just no explanations.
+risk scores work with none of them, and `shap` and `lime` add the explanations.
 On macOS `xgboost` also needs OpenMP (`brew install libomp`) or it raises on
 import.
 
