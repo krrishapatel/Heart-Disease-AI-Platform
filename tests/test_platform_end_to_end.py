@@ -84,7 +84,7 @@ def test_demo_runs(platform, capsys):
 
     assert "DEMO_001" in output
     assert "Risk Score" in output
-    assert "❌ Error assessing patient" not in output
+    assert "Error assessing patient" not in output
 
 
 def test_no_stray_log_file_is_written(tmp_path, monkeypatch):

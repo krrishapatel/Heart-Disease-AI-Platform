@@ -12,18 +12,18 @@ from heart_disease_ai_platform import HeartDiseasePlatform
 
 def run_simple_demo() -> bool:
     """Run a simple demonstration of the platform. Returns whether it worked."""
-    print("🏥 Heart Disease AI Platform - Simple Demo")
+    print("Heart Disease AI Platform - Simple Demo")
     print("=" * 60)
     
     try:
         # Initialize the platform
-        print("🚀 Initializing platform...")
+        print("Initializing platform...")
         platform = HeartDiseasePlatform()
         
         # Initialize system (this will train models)
-        print("🤖 Training ML models (this may take a few minutes)...")
+        print("Training ML models (this may take a few minutes)...")
         if platform.initialize_system():
-            print("✅ Platform initialized successfully!")
+            print("Platform initialized successfully!")
             
             # Demo patient data
             demo_patients = [
@@ -86,11 +86,11 @@ def run_simple_demo() -> bool:
                 }
             ]
             
-            print("\n🎯 Running Risk Assessment Demo...")
+            print("\nRunning Risk Assessment Demo...")
             print("=" * 60)
             
             for patient_info in demo_patients:
-                print(f"\n👤 {patient_info['name']}")
+                print(f"\n{patient_info['name']}")
                 print("-" * 40)
                 
                 try:
@@ -109,23 +109,15 @@ def run_simple_demo() -> bool:
                         for feature, importance in result['explanations']['shap']['top_features'][:3]:
                             print(f"  • {feature}: {importance:.3f}")
                     
-                    # Color code risk level
-                    risk_colors = {
-                        "Critical": "🔴",
-                        "High": "🟠", 
-                        "Medium": "🟡",
-                        "Low": "🟢",
-                        "Very Low": "🔵"
-                    }
-                    print(f"\nRisk Assessment: {risk_colors.get(result['risk_level'], '⚪')} {result['risk_level']}")
+                    print(f"\nRisk Assessment: {result['risk_level']}")
                     
                 except Exception as e:
-                    print(f"❌ Error assessing patient: {e}")
+                    print(f"Error assessing patient: {e}")
                 
                 print("-" * 40)
             
             # Show system summary
-            print("\n📊 System Summary")
+            print("\nSystem Summary")
             print("=" * 60)
             
             # Data summary
@@ -140,31 +132,31 @@ def run_simple_demo() -> bool:
             print(f"Ensemble Created: {perf_summary['ensemble_created']}")
             print(f"Best Model: {perf_summary['best_model']}")
             
-            print("\n✅ Demo completed successfully!")
+            print("\nDemo completed successfully!")
             return True
 
-        print("❌ Failed to initialize platform")
+        print("Failed to initialize platform")
         return False
 
     except Exception as e:
-        print(f"❌ Error during demo: {e}")
+        print(f"Error during demo: {e}")
         print("Please ensure all dependencies are installed:")
         print("pip install -r requirements.txt")
         return False
 
 def interactive_demo() -> bool:
     """Interactive demo where user can input patient data"""
-    print("\n🎮 Interactive Demo Mode")
+    print("\nInteractive Demo Mode")
     print("=" * 40)
 
     try:
         # Initialize platform
         platform = HeartDiseasePlatform()
         if not platform.initialize_system():
-            print("❌ Failed to initialize platform for interactive demo")
+            print("Failed to initialize platform for interactive demo")
             return False
         
-        print("✅ Platform ready for interactive use!")
+        print("Platform ready for interactive use!")
         print("\nEnter patient data (press Enter to use default values):")
         
         # Get patient data interactively
@@ -201,32 +193,32 @@ def interactive_demo() -> bool:
         # Add patient ID
         patient_data['patient_id'] = 'INTERACTIVE_001'
         
-        print(f"\n📋 Patient Data Summary:")
+        print(f"\nPatient Data Summary:")
         for feature, value in patient_data.items():
             if feature != 'patient_id':
                 print(f"  {feature}: {value}")
         
         # Get risk assessment
-        print(f"\n🔍 Assessing Risk...")
+        print(f"\nAssessing Risk...")
         result = platform.risk_predictor.predict_risk(patient_data)
         
         # Display results
-        print(f"\n📊 Risk Assessment Results:")
+        print(f"\nRisk Assessment Results:")
         print(f"Risk Score: {result['risk_score']:.3f}")
         print(f"Risk Level: {result['risk_level']}")
         print(f"Confidence: {result['confidence']:.3f}")
         
         # Show explanations
         if 'shap' in result['explanations']:
-            print(f"\n🔍 Top Risk Factors:")
+            print(f"\nTop Risk Factors:")
             for feature, importance in result['explanations']['shap']['top_features'][:5]:
                 print(f"  • {feature}: {importance:.3f}")
         
-        print(f"\n✅ Interactive assessment completed!")
+        print(f"\nInteractive assessment completed!")
         return True
 
     except Exception as e:
-        print(f"❌ Error in interactive demo: {e}")
+        print(f"Error in interactive demo: {e}")
         return False
 
 
@@ -246,7 +238,7 @@ def main() -> bool:
     if args.simple:
         return run_simple_demo()
 
-    print("🏥 Heart Disease AI Platform - Demo Suite")
+    print("Heart Disease AI Platform - Demo Suite")
     print("=" * 50)
 
     while True:
@@ -266,10 +258,10 @@ def main() -> bool:
         elif choice == '2':
             interactive_demo()
         elif choice == '3':
-            print("👋 Goodbye!")
+            print("Goodbye!")
             return True
         else:
-            print("❌ Invalid choice. Please enter 1, 2, or 3.")
+            print("Invalid choice. Please enter 1, 2, or 3.")
 
         if choice in ['1', '2']:
             try:

@@ -25,13 +25,13 @@ from heart_disease import (  # noqa: F401
 
 def main() -> bool:
     """Main entry point. Returns whether the run succeeded."""
-    print("🏥 Heart Disease AI Platform")
+    print("Heart Disease AI Platform")
     print("="*50)
 
     platform = HeartDiseasePlatform()
 
     if not platform.initialize_system():
-        print("❌ Failed to initialize system. Please check logs for details.")
+        print("Failed to initialize system. Please check logs for details.")
         return False
 
     platform.run_demo()
