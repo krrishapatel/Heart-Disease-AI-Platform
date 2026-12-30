@@ -4,12 +4,15 @@ The six classifiers, the voting ensemble and risk scoring.
 
 import logging
 import pickle
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
+import sklearn
 # scikit-learn is required, not optional. The old version wrapped these in a
 # try/except that printed a warning and carried on, so a missing sklearn turned
 # into a NameError several hundred lines later instead of an ImportError here.
@@ -22,10 +25,12 @@ from sklearn.model_selection import train_test_split
 # missing from this list, so every model raised NameError inside a try/except
 # that logged it and moved on. Nothing ever trained.
 from sklearn.metrics import roc_auc_score, precision_score, recall_score, f1_score
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import brier_score_loss
+from sklearn.utils import Bunch
+from joblib import cpu_count, parallel_backend
 
 from . import explain
 
@@ -41,6 +46,43 @@ except Exception as exc:
     _XGB_IMPORT_ERROR = exc
 
 logger = logging.getLogger(__name__)
+
+MAX_THREADS = cpu_count()
+
+
+# libsvm draws its internal cross-validation folds from one random generator per
+# process, so two SVC fits at the same time would disturb each other's folds.
+_SVC_FIT_LOCK = threading.Lock()
+
+
+class SerialFitSVC(SVC):
+    """SVC whose fits take turns. Everything else can run alongside it."""
+
+    def fit(self, X, y, sample_weight=None):
+        with _SVC_FIT_LOCK:
+            return super().fit(X, y, sample_weight)
+
+    def __reduce__(self):
+        # Saved as a plain SVC, so a saved model loads without this project.
+        state = {**self.__getstate__(), '_sklearn_version': sklearn.__version__}
+        return SVC, (), state
+
+
+def voting_from_fitted(estimators, y) -> VotingClassifier:
+    """
+    A soft-voting ensemble around models already fitted on this training fold.
+
+    VotingClassifier.fit clones and refits every model. Each one has a fixed
+    random_state, so that refit reproduces the models we already have.
+    """
+    voting = VotingClassifier(estimators=estimators, voting='soft')
+    voting.le_ = LabelEncoder().fit(y)
+    voting.classes_ = voting.le_.classes_
+    voting.estimators_ = [model for _, model in estimators]
+    voting.named_estimators_ = Bunch(**dict(estimators))
+    if hasattr(voting.estimators_[0], 'feature_names_in_'):
+        voting.feature_names_in_ = voting.estimators_[0].feature_names_in_
+    return voting
 
 
 def expected_calibration_error(y_true, y_prob, n_bins: int = 10) -> float:
@@ -155,7 +197,7 @@ class HeartDiseasePredictor:
         )
         
         # 5. Support Vector Machine - for non-linear patterns
-        self.models['svm'] = SVC(
+        self.models['svm'] = SerialFitSVC(
             kernel='rbf',
             C=1.0,
             gamma='scale',
@@ -275,10 +317,7 @@ class HeartDiseasePredictor:
             ]
 
             if len(best_models) >= 2:
-                self.ensemble_model = VotingClassifier(
-                    estimators=best_models, voting='soft'
-                )
-                self.ensemble_model.fit(X_train, y_train)
+                self.ensemble_model = voting_from_fitted(best_models, y_train)
                 logger.info(f"Created ensemble with {len(best_models)} models")
             else:
                 self.ensemble_model = self.models[best_name]
@@ -303,7 +342,10 @@ class HeartDiseasePredictor:
             calibrated = CalibratedClassifierCV(
                 clone(self.ensemble_model), method='sigmoid', cv=5, n_jobs=-1
             )
-            calibrated.fit(X_train, y_train)
+            # Threads, not processes: a new process has to import scikit-learn
+            # and xgboost first, which takes longer than the fold it then fits.
+            with parallel_backend('threading'):
+                calibrated.fit(X_train, y_train)
         except Exception as e:
             logger.error(f"Calibration failed, using raw ensemble scores: {e}")
             return
@@ -333,8 +375,20 @@ class HeartDiseasePredictor:
         names go back on here.
         """
         frame = pd.DataFrame(np.asarray(features), columns=self.feature_names)
-        model = self.calibrated_model if self.calibrated_model is not None else self.ensemble_model
-        return model.predict_proba(frame)
+        if self.calibrated_model is None:
+            return self.ensemble_model.predict_proba(frame)
+        if len(frame) < 1000:
+            return self.calibrated_model.predict_proba(frame)
+
+        # What CalibratedClassifierCV.predict_proba does, with the folds scored
+        # at the same time. LIME asks for 5,000 rows per explanation. Summed in
+        # fold order so the result is identical to the last bit.
+        folds = self.calibrated_model.calibrated_classifiers_
+        with ThreadPoolExecutor(min(len(folds), MAX_THREADS)) as pool:
+            total = np.zeros((len(frame), len(self.calibrated_model.classes_)))
+            for proba in pool.map(lambda fold: fold.predict_proba(frame), folds):
+                total += proba
+        return total / len(folds)
 
     def predict_risk(self, patient_data: Dict[str, Any]) -> Dict[str, Any]:
         """Predict cardiac risk for a patient, in the raw clinical units"""
