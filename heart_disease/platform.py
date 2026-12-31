@@ -7,7 +7,7 @@ import logging
 import pandas as pd
 
 from .data import HeartDiseaseDataProcessor
-from .models import HeartDiseasePredictor
+from .models import HeartDiseasePredictor, training_key
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +25,11 @@ class HeartDiseasePlatform:
         self.risk_predictor = None
         self.is_running = False
 
-    def initialize_system(self):
-        """Initialize the complete system"""
+    def initialize_system(self, retrain: bool = False):
+        """
+        Load the data, then load the trained models, or train and save them if
+        there are none for this data and code. `retrain` always trains.
+        """
         logger.info("Initializing Heart Disease AI Platform...")
 
         try:
@@ -38,17 +41,21 @@ class HeartDiseasePlatform:
             logger.info("Processing multi-institutional data...")
             X, y = self.data_processor.process_pipeline()
 
-            # Step 3: Initialize and train ML models
-            logger.info("Initializing and training ML models...")
+            # Step 3: Load the trained models, or train and save them
             self.risk_predictor = HeartDiseasePredictor(model_dir=self.model_dir)
-            self.risk_predictor.create_models(X.columns.tolist())
-            self.risk_predictor.train_models(X, y)
-            
-            # Step 4: Save models
-            logger.info("Saving trained models...")
-            self.risk_predictor.save_models()
-            
-            # Step 5: Display system summary
+            key = training_key(X, y, self.risk_predictor.calibrate)
+            if not retrain and self.risk_predictor.load_trained(key):
+                logger.info(f"Loaded trained models from {self.model_dir}")
+            else:
+                logger.info("Initializing and training ML models...")
+                self.risk_predictor.create_models(X.columns.tolist())
+                self.risk_predictor.train_models(X, y)
+
+                logger.info("Saving trained models...")
+                self.risk_predictor.save_models()
+                self.risk_predictor.save_trained(key)
+
+            # Step 4: Display system summary
             self.display_system_summary(X, y)
             
             logger.info("System initialization completed successfully!")

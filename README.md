@@ -102,7 +102,10 @@ pip install -r requirements.txt
 python heart_disease_ai_platform.py
 ```
 
-Training all five models takes about two seconds.
+The first run trains the models and saves them in `models/`. Later runs load them,
+which takes about half a second and gives exactly the same scores. The models are
+trained again when the data, the training code or a library version changes, or
+with `python heart_disease_ai_platform.py --retrain`.
 
 ```python
 from heart_disease_ai_platform import HeartDiseasePlatform
@@ -142,7 +145,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-115 tests. They pin the data format, the per-file record counts, the missing
+122 tests. They pin the data format, the per-file record counts, the missing
 markers, the fact that the scaler is fitted after the train/test split rather
 than before it, and that `predict_risk` scales its input. One of them rechecks
 every number in the performance table above against a fresh training run, so

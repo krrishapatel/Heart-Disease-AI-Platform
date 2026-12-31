@@ -7,6 +7,7 @@ The code lives in the heart_disease package. This module re-exports it so
 platform end to end when executed.
 """
 
+import argparse
 import sys
 
 from heart_disease import (  # noqa: F401
@@ -25,12 +26,19 @@ from heart_disease import (  # noqa: F401
 
 def main() -> bool:
     """Main entry point. Returns whether the run succeeded."""
+    parser = argparse.ArgumentParser(description="Heart Disease AI Platform")
+    parser.add_argument(
+        "--retrain", action="store_true",
+        help="train again even if trained models are saved",
+    )
+    args = parser.parse_args()
+
     print("Heart Disease AI Platform")
     print("="*50)
 
     platform = HeartDiseasePlatform()
 
-    if not platform.initialize_system():
+    if not platform.initialize_system(retrain=args.retrain):
         print("Failed to initialize system. Please check logs for details.")
         return False
 

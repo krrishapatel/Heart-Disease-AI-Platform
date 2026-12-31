@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from heart_disease_ai_platform import HeartDiseasePlatform
+from heart_disease_ai_platform import HeartDiseasePlatform, HeartDiseasePredictor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -110,3 +110,20 @@ def test_data_summary_shape(platform):
     assert summary["total_features"] == 13
     assert len(summary["feature_names"]) == 13
     assert set(summary["feature_names"]) <= set(summary["feature_descriptions"])
+
+
+def test_a_second_run_does_not_train(platform, monkeypatch):
+    def fail(*args):
+        raise AssertionError("trained again")
+
+    again = HeartDiseasePlatform(
+        data_dir=str(REPO_ROOT), model_dir=platform.model_dir
+    )
+    monkeypatch.setattr(HeartDiseasePredictor, "train_models", fail)
+    assert again.initialize_system() is True
+    assert (
+        again.risk_predictor.get_model_performance_summary()
+        == platform.risk_predictor.get_model_performance_summary()
+    )
+    # initialize_system reports failure as False, so this shows it did train.
+    assert again.initialize_system(retrain=True) is False

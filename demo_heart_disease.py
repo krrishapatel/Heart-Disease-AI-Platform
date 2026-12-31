@@ -20,8 +20,8 @@ def run_simple_demo() -> bool:
         print("Initializing platform...")
         platform = HeartDiseasePlatform()
         
-        # Initialize system (this will train models)
-        print("Training ML models (this may take a few minutes)...")
+        # Trains the models the first time, then loads the saved ones
+        print("Loading ML models (the first run trains them)...")
         if platform.initialize_system():
             print("Platform initialized successfully!")
             

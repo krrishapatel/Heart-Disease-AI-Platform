@@ -2,8 +2,12 @@
 The six classifiers, the voting ensemble and risk scoring.
 """
 
+import hashlib
 import logging
+import os
 import pickle
+import platform as python_platform
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -102,6 +106,25 @@ def expected_calibration_error(y_true, y_prob, n_bins: int = 10) -> float:
             error += in_bin.mean() * abs(y_true[in_bin].mean() - y_prob[in_bin].mean())
     return float(error)
 
+
+def training_key(X: pd.DataFrame, y: pd.Series, calibrate: bool) -> str:
+    """
+    Changes whenever training again could give different models: other patients
+    or features, other code in this file, or other library versions.
+    """
+    digest = hashlib.sha256()
+    for part in (
+        list(X.columns), X.shape, calibrate, python_platform.python_version(),
+        sklearn.__version__, np.__version__, pd.__version__,
+        getattr(xgb, '__version__', None),
+    ):
+        digest.update(repr(part).encode())
+    digest.update(X.to_numpy(dtype=float).tobytes())
+    digest.update(y.to_numpy(dtype=float).tobytes())
+    digest.update(Path(__file__).read_bytes())
+    return digest.hexdigest()
+
+
 class HeartDiseasePredictor:
     """
     Advanced cardiac risk prediction system with ensemble methods and explainable AI
@@ -138,6 +161,9 @@ class HeartDiseasePredictor:
         self.calibrated_model = None
         self.calibration_metrics = {}
         self.feature_importance = {}
+
+        # The scaled training fold, which LIME samples around.
+        self.training_fold = None
         
         # Risk thresholds
         self.risk_thresholds = {
@@ -293,6 +319,7 @@ class HeartDiseasePredictor:
         if self.calibrate:
             self._calibrate(X_train, y_train, X_test, y_test)
 
+        self.training_fold = X_train
         self._create_explainers(X_train)
 
         logger.info("Model training completed!")
@@ -543,3 +570,58 @@ class HeartDiseasePredictor:
         # The LIME explainer is deliberately not saved. It is rebuilt from the
         # training data in _create_explainers, which is cheap.
         logger.info(f"Saved {saved} of {len(artifacts)} artifacts to {self.model_dir}")
+
+    # Everything predict_risk and the summary need. The explainers are rebuilt
+    # from these on load, because LIME's cannot be pickled.
+    _TRAINED_STATE = (
+        'models', 'ensemble_model', 'calibrated_model', 'scaler',
+        'feature_names', 'feature_medians', 'training_fold',
+        'performance_metrics', 'ensemble_metrics', 'calibration_metrics',
+    )
+
+    def save_trained(self, key: str):
+        """Save the whole trained predictor so a later run can skip training."""
+        failed = any('error' in m for m in self.performance_metrics.values())
+        if failed or (self.calibrate and self.calibrated_model is None):
+            logger.info("Part of the training failed, so the next run trains again")
+            return
+
+        state = {name: getattr(self, name) for name in self._TRAINED_STATE}
+        partial = None
+        try:
+            # Written under another name first, so an interrupted run never
+            # leaves half a file where the next run looks.
+            with tempfile.NamedTemporaryFile(
+                dir=self.model_dir, suffix='.tmp', delete=False
+            ) as f:
+                partial = f.name
+                pickle.dump({'key': key, 'state': state}, f)
+            os.replace(partial, self.model_dir / 'trained.pkl')
+        except Exception as e:
+            logger.error(f"Could not save the trained predictor: {e}")
+            if partial is not None:
+                Path(partial).unlink(missing_ok=True)
+
+    def load_trained(self, key: str) -> bool:
+        """
+        Load what save_trained wrote. False if there is nothing saved, it is
+        damaged, or it was trained on other data, code or library versions.
+        """
+        path = self.model_dir / 'trained.pkl'
+        if not path.exists():
+            return False
+        try:
+            with open(path, 'rb') as f:
+                saved = pickle.load(f)
+            if saved['key'] != key:
+                logger.info("The saved models are out of date")
+                return False
+            state = {name: saved['state'][name] for name in self._TRAINED_STATE}
+        except Exception as e:
+            logger.warning(f"Could not read the saved models: {e}")
+            return False
+
+        for name, value in state.items():
+            setattr(self, name, value)
+        self._create_explainers(self.training_fold)
+        return True
